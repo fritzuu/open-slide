@@ -1,8 +1,14 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { ViteDevServer } from 'vite';
+import type { Connect, ViteDevServer } from 'vite';
+import { buildImportPptxThemePrompt, savePptxImport } from '../../agent/pptx-extract.ts';
 import { extractDeckSlug, stripDeckSlug } from '../../agent/prompt.ts';
 import { createProviders } from '../../agent/providers/index.ts';
+import {
+  normalizeReferenceDir,
+  parseReferenceDirs,
+  pickDirectoryNative,
+} from '../../agent/reference-dirs.ts';
 import {
   type AgentRunner,
   createAgentRunner,
@@ -64,6 +70,8 @@ function parseContext(raw: unknown): AgentTurnContext | undefined {
     ctx.pendingComments = Math.max(0, Math.floor(r.pendingComments));
   }
   if (r.newDeck === true) ctx.newDeck = true;
+  const referenceDirs = parseReferenceDirs(r.referenceDirs);
+  if (referenceDirs.length > 0) ctx.referenceDirs = referenceDirs;
   const sel = r.selection;
   if (sel && typeof sel === 'object') {
     const s = sel as Record<string, unknown>;
@@ -174,7 +182,26 @@ function parseTurnSettings(raw: Record<string, unknown>): TurnSettings {
 }
 
 const AGENT_BODY_LIMIT = 1024 * 1024;
+const PPTX_BODY_LIMIT = 50 * 1024 * 1024;
 const STOP_TIMEOUT_MS = SHUTDOWN_GRACE_MS - 1000;
+
+function readBinaryBody(req: Connect.IncomingMessage, limit: number): Promise<Uint8Array> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > limit) {
+        req.destroy();
+        reject(new BodyTooLargeError());
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(new Uint8Array(Buffer.concat(chunks))));
+    req.on('error', reject);
+  });
+}
 
 class ClosingError extends Error {}
 
@@ -240,6 +267,63 @@ export function registerAgentRoutes(server: ViteDevServer, ctx: ApiContext): () 
       if (!enabled) return json(res, 404, { error: 'agent panel disabled' });
       if (method !== 'GET') assertOpen();
 
+      if (method === 'POST' && url.pathname === '/reference-dir/validate') {
+        const guard = validateMutationRequest(req, { requireJsonBody: true });
+        if (!guard.ok) return json(res, guard.status, { error: guard.error });
+        const body = (await readBody(req, AGENT_BODY_LIMIT)) as { path?: unknown };
+        assertOpen();
+        const normalized = normalizeReferenceDir(body.path);
+        if (!normalized) return json(res, 400, { error: 'Directory not found or not accessible' });
+        return json(res, 200, { path: normalized });
+      }
+
+      if (method === 'POST' && url.pathname === '/reference-dir/pick') {
+        const guard = validateMutationRequest(req);
+        if (!guard.ok) return json(res, guard.status, { error: guard.error });
+        assertOpen();
+        const picked = await pickDirectoryNative();
+        return json(res, 200, picked);
+      }
+
+      if (method === 'POST' && url.pathname === '/import-pptx-theme') {
+        const guard = validateMutationRequest(req);
+        if (!guard.ok) return json(res, guard.status, { error: guard.error });
+        const bytes = await readBinaryBody(req, PPTX_BODY_LIMIT);
+        assertOpen();
+        if (bytes.byteLength === 0) return json(res, 400, { error: 'empty pptx file' });
+        const rawHeader = req.headers['x-filename'];
+        const rawName = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+        let sourceFilename = 'canva-template.pptx';
+        if (typeof rawName === 'string' && rawName.trim()) {
+          try {
+            sourceFilename = path.basename(decodeURIComponent(rawName.trim()));
+          } catch {
+            sourceFilename = path.basename(rawName.trim());
+          }
+        }
+        try {
+          const saved = await savePptxImport({
+            bytes,
+            sourceFilename,
+            userCwd: ctx.userCwd,
+            globalAssetsRoot: ctx.globalAssetsRoot,
+          });
+          const prompt = buildImportPptxThemePrompt(saved);
+          return json(res, 200, {
+            slug: saved.extraction.slug,
+            slideCount: saved.extraction.slideCount,
+            assetCount: saved.extraction.assets.length,
+            summaryRelPath: saved.summaryRelPath,
+            assetsRelDir: saved.assetsRelDir,
+            prompt,
+          });
+        } catch (err) {
+          return json(res, 400, {
+            error: err instanceof Error ? `Invalid PPTX file: ${err.message}` : 'Invalid PPTX file',
+          });
+        }
+      }
+
       if (method === 'POST' && url.pathname === '/install') {
         const guard = validateMutationRequest(req, { requireJsonBody: true });
         if (!guard.ok) return json(res, guard.status, { error: guard.error });
@@ -247,8 +331,9 @@ export function registerAgentRoutes(server: ViteDevServer, ctx: ApiContext): () 
         assertOpen();
         if (!isAgentProviderId(body.provider)) return json(res, 400, { error: 'invalid provider' });
         const provider = providers[body.provider];
-        const pm = await detectPackageManager(ctx.userCwd);
         const pkg = provider.sdkPackage;
+        if (!pkg) return json(res, 200, { ok: true });
+        const pm = await detectPackageManager(ctx.userCwd);
         let install = installsInFlight.get(pkg);
         if (!install) {
           install = installSdk(pm, pkg, ctx.userCwd).finally(() => installsInFlight.delete(pkg));

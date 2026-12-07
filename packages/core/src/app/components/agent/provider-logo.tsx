@@ -26,9 +26,25 @@ function OpenAILogo(props: SVGProps<SVGSVGElement>) {
   );
 }
 
+function AntigravityLogo(props: SVGProps<SVGSVGElement>) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
+      <path
+        d="M12 2.5L4.5 20.5L12 16.5L19.5 20.5L12 2.5Z"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinejoin="round"
+      />
+      <circle cx="12" cy="11.5" r="2" fill="currentColor" />
+    </svg>
+  );
+}
+
 export function ProviderLogo({
   provider,
   ...props
 }: { provider: AgentProviderId } & SVGProps<SVGSVGElement>) {
-  return provider === 'claude' ? <ClaudeLogo {...props} /> : <OpenAILogo {...props} />;
+  if (provider === 'claude') return <ClaudeLogo {...props} />;
+  if (provider === 'agy') return <AntigravityLogo {...props} />;
+  return <OpenAILogo {...props} />;
 }

@@ -9,6 +9,8 @@ import {
   type AgentModelOption,
   type AgentPermissionMode,
   type AgentProviderId,
+  type AgentReferenceDir,
+  type AgentReferenceDirMode,
   type AgentSession,
   type AgentSessionSummary,
   type AgentSnapshot,
@@ -35,6 +37,7 @@ type State = {
   provider: AgentProviderId;
   modelChoices: Partial<Record<AgentProviderId, ModelChoice>>;
   permissionMode: AgentPermissionMode;
+  referenceDirs: AgentReferenceDir[];
   dockOpen: boolean;
   request: AgentRequest | null;
   installing: AgentProviderId | null;
@@ -51,6 +54,7 @@ const ACTIVE_KEY = 'open-slide:agent-session';
 const PROVIDER_KEY = 'open-slide:agent-provider';
 const MODEL_KEY = 'open-slide:agent-model';
 const PERMISSION_KEY = 'open-slide:agent-permission-mode';
+const REF_DIRS_KEY = 'open-slide:agent-reference-dirs';
 const DOCK_KEY = 'open-slide:agent-dock';
 const NEW_DECK_KEY = 'open-slide:agent-new-deck';
 const HANDOFF_KEY = 'open-slide:agent-handoff';
@@ -89,6 +93,30 @@ function readModelChoices(): Partial<Record<AgentProviderId, ModelChoice>> {
   return choices;
 }
 
+function readReferenceDirs(): AgentReferenceDir[] {
+  try {
+    const raw = JSON.parse(readStorage(REF_DIRS_KEY) ?? '[]') as unknown;
+    if (!Array.isArray(raw)) return [];
+    const dirs: AgentReferenceDir[] = [];
+    const seen = new Set<string>();
+    for (const item of raw) {
+      if (typeof item === 'string' && item.trim()) {
+        if (seen.has(item)) continue;
+        seen.add(item);
+        dirs.push({ path: item, mode: 'read' });
+      } else if (item && typeof item === 'object') {
+        const r = item as Record<string, unknown>;
+        if (typeof r.path !== 'string' || !r.path.trim() || seen.has(r.path)) continue;
+        seen.add(r.path);
+        dirs.push({ path: r.path, mode: r.mode === 'readWrite' ? 'readWrite' : 'read' });
+      }
+    }
+    return dirs;
+  } catch {
+    return [];
+  }
+}
+
 function parseHandoff(raw: string | null): Handoff | null {
   if (!raw) return null;
   try {
@@ -116,6 +144,7 @@ let state: State = {
   })(),
   modelChoices: readModelChoices(),
   permissionMode: readPermissionMode(),
+  referenceDirs: readReferenceDirs(),
   dockOpen: readStorage(DOCK_KEY) === '1',
   request: null,
   installing: null,
@@ -379,6 +408,92 @@ function turnSettings(id: string) {
   };
 }
 
+function withReferenceDirs(context: AgentTurnContext | undefined): AgentTurnContext | undefined {
+  if (state.referenceDirs.length === 0) return context;
+  return { ...context, referenceDirs: state.referenceDirs };
+}
+
+function saveReferenceDirs(dirs: AgentReferenceDir[]) {
+  writeStorage(REF_DIRS_KEY, dirs.length > 0 ? JSON.stringify(dirs) : null);
+  setState({ referenceDirs: dirs });
+}
+
+export async function addReferenceDir(
+  rawPath: string,
+  mode: AgentReferenceDirMode = 'read',
+): Promise<string> {
+  const { path: normalized } = await request<{ path: string }>(
+    '/__agent/reference-dir/validate',
+    post({ path: rawPath }),
+  );
+  const existing = state.referenceDirs.find((d) => d.path === normalized);
+  if (!existing) {
+    saveReferenceDirs([...state.referenceDirs, { path: normalized, mode }]);
+  } else if (existing.mode !== mode) {
+    saveReferenceDirs(state.referenceDirs.map((d) => (d.path === normalized ? { ...d, mode } : d)));
+  }
+  return normalized;
+}
+
+export async function pickReferenceDir(
+  mode: AgentReferenceDirMode = 'read',
+): Promise<{ path: string | null; supported: boolean }> {
+  const result = await request<{ path: string | null; supported: boolean }>(
+    '/__agent/reference-dir/pick',
+    post(),
+  );
+  if (result.path) {
+    const picked = result.path;
+    const existing = state.referenceDirs.find((d) => d.path === picked);
+    if (!existing) {
+      saveReferenceDirs([...state.referenceDirs, { path: picked, mode }]);
+    } else if (existing.mode !== mode) {
+      saveReferenceDirs(state.referenceDirs.map((d) => (d.path === picked ? { ...d, mode } : d)));
+    }
+  }
+  return result;
+}
+
+export function setReferenceDirMode(dirPath: string, mode: AgentReferenceDirMode): void {
+  saveReferenceDirs(state.referenceDirs.map((d) => (d.path === dirPath ? { ...d, mode } : d)));
+}
+
+export function removeReferenceDir(dirPath: string): void {
+  saveReferenceDirs(state.referenceDirs.filter((d) => d.path !== dirPath));
+}
+
+export type PptxThemeImportResult = {
+  slug: string;
+  slideCount: number;
+  assetCount: number;
+  summaryRelPath: string;
+  assetsRelDir: string;
+  prompt: string;
+};
+
+export async function importPptxAsTheme(file: File): Promise<PptxThemeImportResult> {
+  const res = await fetch(`${basePath()}/__agent/import-pptx-theme`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/octet-stream',
+      'x-filename': encodeURIComponent(file.name),
+    },
+    body: file,
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error ?? `Import failed (${res.status})`);
+  }
+  const result = (await res.json()) as PptxThemeImportResult;
+  setActiveSession(null);
+  requestAgent({ text: result.prompt });
+  return result;
+}
+
+export function clearReferenceDirs(): void {
+  saveReferenceDirs([]);
+}
+
 export async function sendMessage(
   id: string,
   text: string,
@@ -387,7 +502,7 @@ export async function sendMessage(
 ): Promise<void> {
   await request(
     `/__agent/sessions/${encodeURIComponent(id)}/messages`,
-    post({ text, context, ...turnSettings(id), edit }),
+    post({ text, context: withReferenceDirs(context), ...turnSettings(id), edit }),
   );
 }
 
@@ -405,7 +520,7 @@ export async function respond(
 ): Promise<void> {
   await request(
     `/__agent/sessions/${encodeURIComponent(id)}/respond`,
-    post({ itemId, ...payload, context, ...turnSettings(id) }),
+    post({ itemId, ...payload, context: withReferenceDirs(context), ...turnSettings(id) }),
   );
 }
 

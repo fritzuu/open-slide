@@ -1,6 +1,6 @@
 import { UNTITLED_SLIDE_ID_RE } from '../editing/placeholder-id.ts';
 import { parseQuestions } from './provider.ts';
-import type { AgentQuestion, AgentTurnContext } from './types.ts';
+import type { AgentQuestion, AgentReferenceDir, AgentTurnContext } from './types.ts';
 
 const PAGE_BY_PAGE =
   'Write a new deck page by page so the user can follow along on the canvas: first replace the file with the imports, meta (keeping its existing createdAt), design and the cover page only, then add each remaining page with its own separate edit, keeping the file compiling after every write.';
@@ -29,8 +29,33 @@ export function buildTurnPrompt(text: string, context: AgentTurnContext | undefi
 // own tags with `<` escaped and can't close the context block.
 const escapeTag = (s: string) => s.replace(/</g, '&lt;');
 
+function referenceDirLines(dirs: AgentReferenceDir[] | undefined): string[] {
+  if (!dirs || dirs.length === 0) return [];
+  const readOnly = dirs.filter((d) => d.mode !== 'readWrite');
+  const readWrite = dirs.filter((d) => d.mode === 'readWrite');
+  const lines: string[] = [];
+  if (readOnly.length > 0) {
+    lines.push(
+      'Reference project directories attached by the user (READ-ONLY — inspect files here to understand the codebase, architecture, tech stack, and features for the presentation; NEVER modify files inside these directories):',
+      ...readOnly.map(
+        (d) => `- <reference-dir mode="read-only">${escapeTag(d.path)}</reference-dir>`,
+      ),
+    );
+  }
+  if (readWrite.length > 0) {
+    lines.push(
+      'Attached project directories with READ & WRITE access (you may inspect, create, or edit files inside these directories when the user asks, in addition to writing slides):',
+      ...readWrite.map(
+        (d) => `- <reference-dir mode="read-write">${escapeTag(d.path)}</reference-dir>`,
+      ),
+    );
+  }
+  return lines;
+}
+
 function contextLines(context: AgentTurnContext | undefined): string[] {
-  if (!context?.slideId) return [];
+  const refLines = referenceDirLines(context?.referenceDirs);
+  if (!context?.slideId) return refLines;
   const file = `slides/${context.slideId}/index.tsx`;
   const lines: string[] = [];
   if (context.newDeck) {
@@ -39,6 +64,7 @@ function contextLines(context: AgentTurnContext | undefined): string[] {
       'Ask the create-slide scoping questions in a single round, only for what the request leaves unclear; skip any it already answers.',
       PAGE_BY_PAGE,
       DECK_SLUG,
+      ...refLines,
     );
     return lines;
   }
@@ -64,6 +90,7 @@ function contextLines(context: AgentTurnContext | undefined): string[] {
       `There are ${context.pendingComments} pending @slide-comment markers in this slide's source.`,
     );
   }
+  lines.push(...refLines);
   return lines;
 }
 

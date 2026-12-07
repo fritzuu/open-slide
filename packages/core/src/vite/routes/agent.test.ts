@@ -24,7 +24,7 @@ vi.mock('../../agent/providers/index.ts', () => {
     models: async () => [],
     run: (opts) => fixture.run(opts),
   };
-  return { createProviders: () => ({ claude: provider, codex: provider }) };
+  return { createProviders: () => ({ claude: provider, codex: provider, agy: provider }) };
 });
 
 type Handler = (req: Connect.IncomingMessage, res: ServerResponse, next: () => void) => unknown;

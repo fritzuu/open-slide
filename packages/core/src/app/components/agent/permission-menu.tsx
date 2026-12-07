@@ -33,7 +33,9 @@ export function PermissionMenu({
   const t = useLocale();
   const Icon = MODE_ICONS[mode];
   const hint = (m: AgentPermissionMode) =>
-    providerId === 'codex' ? t.agent.permissionHintsCodex[m] : t.agent.permissionHints[m];
+    providerId === 'codex' || providerId === 'agy'
+      ? t.agent.permissionHintsCodex[m]
+      : t.agent.permissionHints[m];
 
   return (
     <DropdownMenu>

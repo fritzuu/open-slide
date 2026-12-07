@@ -16,6 +16,7 @@ import { ProviderLogo } from './provider-logo';
 const CLI_INSTALL: Record<AgentProviderId, string> = {
   claude: 'npm install -g @anthropic-ai/claude-code',
   codex: 'npm install -g @openai/codex',
+  agy: 'agy install',
 };
 
 function needsCli(p: AgentProviderStatus): boolean {
@@ -175,7 +176,11 @@ function ProviderCard({
       ) : (
         <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
           {provider.ready
-            ? `${provider.sdkPackage} v${provider.sdkVersion}`
+            ? provider.sdkPackage
+              ? `${provider.sdkPackage} v${provider.sdkVersion}`
+              : provider.cliVersion
+                ? `${provider.cliCommand} v${provider.cliVersion}`
+                : provider.cliCommand
             : format(t.agent.connectInstallHint, { pkg: provider.sdkPackage, pm: packageManager })}
         </p>
       )}

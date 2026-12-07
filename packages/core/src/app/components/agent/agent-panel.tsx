@@ -1,5 +1,7 @@
 import {
   ChevronLeft,
+  FileUp,
+  FolderGit2,
   History,
   MessageSquare,
   MousePointer2,
@@ -19,7 +21,9 @@ import {
   consumeRequest,
   createSession,
   deleteSession,
+  importPptxAsTheme,
   openSessionInHost,
+  removeReferenceDir,
   respond,
   sendMessage,
   setActiveSession,
@@ -39,6 +43,7 @@ import { ConnectView } from './connect-view';
 import { HistoryView } from './history-view';
 import { ModelMenu } from './model-menu';
 import { PermissionMenu } from './permission-menu';
+import { folderBasename, ReferenceDirMenu } from './reference-dir-menu';
 import { Transcript } from './transcript';
 
 const CREATE_THEME_PROMPT =
@@ -55,7 +60,7 @@ export function AgentPanel({
   const { status, loading, connected, provider, model, effort, modelChoices } = useAgentStatus();
   const { sessions, loaded: sessionsLoaded, activeId } = useAgentSessions();
   const session = useAgentSession(activeId);
-  const { request, permissionMode, newDeck, handoffs } = useAgentState();
+  const { request, permissionMode, referenceDirs, newDeck, handoffs } = useAgentState();
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
@@ -178,18 +183,21 @@ export function AgentPanel({
 
   const pendingComments = context.pendingComments ?? 0;
 
-  const chips: ReactNode = context.slideId ? (
+  const hasChips = Boolean(context.slideId) || referenceDirs.length > 0;
+  const chips: ReactNode = hasChips ? (
     <>
-      <ContextChip icon={<Presentation />} title={context.slideId}>
-        {context.slideTitle ?? context.slideId}
-        {context.pageNumber ? ` · ${format(t.agent.contextPage, { n: context.pageNumber })}` : ''}
-      </ContextChip>
-      {context.selection && (
+      {context.slideId && (
+        <ContextChip icon={<Presentation />} title={context.slideId}>
+          {context.slideTitle ?? context.slideId}
+          {context.pageNumber ? ` · ${format(t.agent.contextPage, { n: context.pageNumber })}` : ''}
+        </ContextChip>
+      )}
+      {context.slideId && context.selection && (
         <ContextChip icon={<MousePointer2 />} title={context.selection.text || undefined}>
           {`<${context.selection.tagName}>`} {t.agent.contextSelection}
         </ContextChip>
       )}
-      {pendingComments > 0 && (
+      {context.slideId && pendingComments > 0 && (
         <ContextChip
           tone="brand"
           icon={<MessageSquare />}
@@ -204,6 +212,21 @@ export function AgentPanel({
           {t.agent.applyComments}
         </ContextChip>
       )}
+      {referenceDirs.map((dir) => {
+        const isWritable = dir.mode === 'readWrite';
+        return (
+          <ContextChip
+            key={dir.path}
+            tone={isWritable ? 'brand' : 'default'}
+            icon={<FolderGit2 />}
+            title={`${dir.path} (${isWritable ? 'Read & write' : 'Read-only'} · click to remove)`}
+            onClick={() => removeReferenceDir(dir.path)}
+          >
+            {folderBasename(dir.path)}
+            {isWritable ? ' · RW' : ''} ×
+          </ContextChip>
+        );
+      })}
     </>
   ) : null;
 
@@ -315,6 +338,18 @@ export function AgentPanel({
               onCreate={createDeck}
               onApply={() => context.slideId && send(applyCommentsPrompt(context.slideId))}
               onTheme={() => send(CREATE_THEME_PROMPT, true)}
+              onImportPptx={async (file) => {
+                try {
+                  const res = await importPptxAsTheme(file);
+                  toast.success(
+                    `Extracted ${res.slideCount} slide(s) & ${res.assetCount} asset(s) — building "${res.slug}" theme…`,
+                  );
+                } catch (err) {
+                  toast.error('Failed to import PPTX template', {
+                    description: err instanceof Error ? err.message : undefined,
+                  });
+                }
+              }}
               onEdit={() => textareaRef.current?.focus()}
             />
           )}
@@ -347,6 +382,7 @@ export function AgentPanel({
                   onManage={() => setManage(true)}
                 />
                 <PermissionMenu mode={permissionMode} providerId={provider?.id ?? null} />
+                <ReferenceDirMenu dirs={referenceDirs} />
               </>
             }
             textareaRef={textareaRef}
@@ -377,6 +413,7 @@ function EmptyState({
   onCreate,
   onApply,
   onTheme,
+  onImportPptx,
   onEdit,
 }: {
   pendingComments: number;
@@ -384,11 +421,24 @@ function EmptyState({
   onCreate: () => void;
   onApply: () => void;
   onTheme: () => void;
+  onImportPptx: (file: File) => void;
   onEdit: () => void;
 }) {
   const t = useLocale();
+  const pptxInputRef = useRef<HTMLInputElement | null>(null);
   return (
     <div className="flex min-h-0 flex-1 flex-col justify-end overflow-y-auto px-4 py-5">
+      <input
+        ref={pptxInputRef}
+        type="file"
+        accept=".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (file) onImportPptx(file);
+        }}
+      />
       <span className="eyebrow">{t.agent.title}</span>
       <h2 className="mt-1.5 font-heading text-[15px] font-semibold tracking-tight">
         {t.agent.emptyTitle}
@@ -423,6 +473,12 @@ function EmptyState({
           label={t.agent.quickTheme}
           hint={t.agent.quickThemeHint}
           onClick={onTheme}
+        />
+        <QuickAction
+          icon={<FileUp />}
+          label="Import Canva / PPTX as theme"
+          hint="Convert a .pptx template into a reusable React theme with design & motion"
+          onClick={() => pptxInputRef.current?.click()}
         />
       </div>
     </div>

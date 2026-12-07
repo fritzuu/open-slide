@@ -1,4 +1,4 @@
-export const AGENT_PROVIDER_IDS = ['claude', 'codex'] as const;
+export const AGENT_PROVIDER_IDS = ['claude', 'codex', 'agy'] as const;
 
 export type AgentProviderId = (typeof AGENT_PROVIDER_IDS)[number];
 
@@ -124,6 +124,13 @@ export type AgentSession = AgentSessionSummary & {
   items: AgentItem[];
 };
 
+export type AgentReferenceDirMode = 'read' | 'readWrite';
+
+export type AgentReferenceDir = {
+  path: string;
+  mode: AgentReferenceDirMode;
+};
+
 export type AgentTurnContext = {
   slideId?: string;
   slideTitle?: string;
@@ -132,6 +139,7 @@ export type AgentTurnContext = {
   pendingComments?: number;
   selection?: { line: number; column: number; tagName: string; text: string } | null;
   newDeck?: boolean;
+  referenceDirs?: AgentReferenceDir[];
 };
 
 export type RespondPayload =

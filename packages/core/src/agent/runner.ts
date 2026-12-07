@@ -285,10 +285,14 @@ export function createAgentRunner(opts: {
     };
 
     const prompt = buildTurnPrompt(promptText, context);
+    const referenceDirs = context?.referenceDirs ?? [];
+    const extraWritable = referenceDirs.filter((d) => d.mode === 'readWrite').map((d) => d.path);
     const turn = provider
       .run({
         cwd: userCwd,
-        writableRoots,
+        writableRoots:
+          extraWritable.length > 0 ? [...writableRoots, ...extraWritable] : writableRoots,
+        referenceDirs,
         prompt,
         systemPromptAppend: systemPromptAppend(provider.askInstruction),
         resume: session.providerSessionId,

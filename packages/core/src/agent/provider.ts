@@ -5,6 +5,7 @@ import type {
   AgentPermissionMode,
   AgentProviderId,
   AgentQuestion,
+  AgentReferenceDir,
 } from './types.ts';
 
 export type ProviderEvent =
@@ -29,6 +30,8 @@ export type ProviderRunOptions = {
   // Directories the agent may write to without asking: the deck and asset
   // folders. Edits anywhere else (configs, package.json) need approval.
   writableRoots: string[];
+  // External project directories attached as context (read-only or read-write).
+  referenceDirs: AgentReferenceDir[];
   prompt: string;
   systemPromptAppend: string;
   resume: string | null;

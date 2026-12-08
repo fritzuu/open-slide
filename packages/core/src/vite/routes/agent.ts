@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Connect, ViteDevServer } from 'vite';
+import { writeGeneratedPptxDeck } from '../../agent/pptx-codegen.ts';
 import { buildImportPptxThemePrompt, savePptxImport } from '../../agent/pptx-extract.ts';
 import { extractDeckSlug, stripDeckSlug } from '../../agent/prompt.ts';
 import { createProviders } from '../../agent/providers/index.ts';
@@ -301,20 +302,47 @@ export function registerAgentRoutes(server: ViteDevServer, ctx: ApiContext): () 
             sourceFilename = path.basename(rawName.trim());
           }
         }
+        const modeParam = url.searchParams.get('mode');
+        const mode: 'theme' | 'deck' | 'both' =
+          modeParam === 'deck' || modeParam === 'both' ? modeParam : 'theme';
         try {
           const saved = await savePptxImport({
             bytes,
             sourceFilename,
             userCwd: ctx.userCwd,
             globalAssetsRoot: ctx.globalAssetsRoot,
+            renderReferences: mode !== 'deck',
           });
-          const prompt = buildImportPptxThemePrompt(saved);
+          let slideId: string | undefined;
+          let slideRelPath: string | undefined;
+          if (mode === 'deck' || mode === 'both') {
+            const generated = await writeGeneratedPptxDeck({
+              extraction: saved.extraction,
+              slidesRoot: ctx.slidesRoot,
+              globalAssetsRoot: ctx.globalAssetsRoot,
+              userCwd: ctx.userCwd,
+            });
+            slideId = generated.slideId;
+            slideRelPath = generated.slideRelPath;
+            invalidateSlidesModule(server);
+          }
+          const prompt =
+            mode === 'deck'
+              ? ''
+              : buildImportPptxThemePrompt({
+                  ...saved,
+                  generatedSlideRelPath: slideRelPath,
+                });
           return json(res, 200, {
+            mode,
             slug: saved.extraction.slug,
             slideCount: saved.extraction.slideCount,
             assetCount: saved.extraction.assets.length,
+            referenceCount: saved.referenceImages.length,
             summaryRelPath: saved.summaryRelPath,
             assetsRelDir: saved.assetsRelDir,
+            slideId,
+            slideRelPath,
             prompt,
           });
         } catch (err) {

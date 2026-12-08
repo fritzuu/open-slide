@@ -1,8 +1,12 @@
+import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useLocale } from '@/lib/use-locale';
 import { pad2 } from '@/lib/utils';
 import { SystemViewIcon } from '../components/sidebar/folder-item';
-import { ImportPptxThemeButton } from '../components/themes/import-pptx-button';
+import {
+  ImportPptxThemeButton,
+  ThemeImportProgress,
+} from '../components/themes/import-pptx-button';
 import { ThemeDetail } from '../components/themes/theme-detail';
 import { ThemesGallery } from '../components/themes/themes-gallery';
 import { themes as themeRegistry } from '../lib/themes';
@@ -10,6 +14,11 @@ import { themes as themeRegistry } from '../lib/themes';
 export function ThemesGalleryPage() {
   const navigate = useNavigate();
   const t = useLocale();
+  const [importState, setImportState] = useState<{
+    sessionId: string | null;
+    slug: string | null;
+  }>({ sessionId: null, slug: null });
+
   return (
     <>
       <header className="mb-8 md:mb-10">
@@ -21,7 +30,12 @@ export function ThemesGalleryPage() {
             </h1>
             <span className="folio ml-0.5">{pad2(themeRegistry.length)}</span>
           </div>
-          {import.meta.env.DEV && <ImportPptxThemeButton />}
+          {import.meta.env.DEV && (
+            <ImportPptxThemeButton
+              onStarted={(sessionId, slug) => setImportState({ sessionId, slug })}
+              onDeckCreated={(slideId) => navigate(`/s/${encodeURIComponent(slideId)}`)}
+            />
+          )}
         </div>
         {themeRegistry.length > 0 ? (
           <p className="mt-2.5 max-w-[560px] text-[13px] leading-relaxed text-muted-foreground">
@@ -33,6 +47,13 @@ export function ThemesGalleryPage() {
           </p>
         ) : null}
       </header>
+      {import.meta.env.DEV && (
+        <ThemeImportProgress
+          sessionId={importState.sessionId}
+          slug={importState.slug}
+          onDismiss={() => setImportState({ sessionId: null, slug: null })}
+        />
+      )}
       <ThemesGallery onOpen={(id) => navigate(`/themes/${encodeURIComponent(id)}`)} />
     </>
   );

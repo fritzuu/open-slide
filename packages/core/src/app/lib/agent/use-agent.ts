@@ -462,17 +462,27 @@ export function removeReferenceDir(dirPath: string): void {
   saveReferenceDirs(state.referenceDirs.filter((d) => d.path !== dirPath));
 }
 
+export type PptxImportMode = 'theme' | 'deck' | 'both';
+
 export type PptxThemeImportResult = {
+  mode: PptxImportMode;
   slug: string;
   slideCount: number;
   assetCount: number;
+  referenceCount: number;
   summaryRelPath: string;
   assetsRelDir: string;
+  slideId?: string;
+  slideRelPath?: string;
   prompt: string;
+  sessionId: string | null;
 };
 
-export async function importPptxAsTheme(file: File): Promise<PptxThemeImportResult> {
-  const res = await fetch(`${basePath()}/__agent/import-pptx-theme`, {
+export async function importPptxAsTheme(
+  file: File,
+  mode: PptxImportMode = 'theme',
+): Promise<PptxThemeImportResult> {
+  const res = await fetch(`${basePath()}/__agent/import-pptx-theme?mode=${mode}`, {
     method: 'POST',
     headers: {
       'content-type': 'application/octet-stream',
@@ -484,10 +494,19 @@ export async function importPptxAsTheme(file: File): Promise<PptxThemeImportResu
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(body.error ?? `Import failed (${res.status})`);
   }
-  const result = (await res.json()) as PptxThemeImportResult;
-  setActiveSession(null);
-  requestAgent({ text: result.prompt });
-  return result;
+  const result = (await res.json()) as Omit<PptxThemeImportResult, 'sessionId'>;
+  if (mode === 'deck' || !result.prompt) {
+    return { ...result, sessionId: null };
+  }
+  if (!state.status) await refreshStatus();
+  const provider = resolveProvider(state.status, state.provider);
+  if (!provider) {
+    requestAgent({ text: result.prompt });
+    return { ...result, sessionId: null };
+  }
+  const session = await createSession(provider.id, null);
+  await sendMessage(session.id, result.prompt, undefined);
+  return { ...result, sessionId: session.id };
 }
 
 export function clearReferenceDirs(): void {

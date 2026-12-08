@@ -1,4 +1,7 @@
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { findSpawnableCli } from '../detect.ts';
 import { extractQuestionBlock, TEXT_QUESTIONS_INSTRUCTION } from '../prompt.ts';
 import {
@@ -316,6 +319,54 @@ export function createAgyMapper(cwd: string, emit: (event: ProviderEvent) => voi
   };
 }
 
+export function parseJwtEmail(jwt: string): string | null {
+  const parts = jwt.split('.');
+  if (parts.length < 2 || !parts[1]) return null;
+  try {
+    const json = Buffer.from(parts[1], 'base64url').toString('utf8');
+    const payload = JSON.parse(json) as { email?: unknown; name?: unknown };
+    if (typeof payload.email === 'string' && payload.email.trim()) {
+      return payload.email.trim();
+    }
+    if (typeof payload.name === 'string' && payload.name.trim()) {
+      return payload.name.trim();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function readAgyAccount(homeDir = os.homedir()): string | null {
+  const candidates = [
+    path.join(homeDir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+    path.join(homeDir, '.gemini', 'jetski-standalone-oauth-token'),
+  ];
+  for (const file of candidates) {
+    try {
+      const raw = readFileSync(file, 'utf8');
+      const parsed = JSON.parse(raw) as {
+        id_token_email?: unknown;
+        id_token?: unknown;
+        email?: unknown;
+      };
+      if (typeof parsed.id_token_email === 'string' && parsed.id_token_email.trim()) {
+        return parsed.id_token_email.trim();
+      }
+      if (typeof parsed.id_token === 'string') {
+        const email = parseJwtEmail(parsed.id_token);
+        if (email) return email;
+      }
+      if (typeof parsed.email === 'string' && parsed.email.trim()) {
+        return parsed.email.trim();
+      }
+    } catch {
+      // Missing or unreadable token file; try next candidate.
+    }
+  }
+  return null;
+}
+
 export function createAgyProvider(): AgentProvider {
   return {
     id: 'agy',
@@ -325,6 +376,7 @@ export function createAgyProvider(): AgentProvider {
     askInstruction: TEXT_QUESTIONS_INSTRUCTION,
     canRewind: false,
     models: readAgyModels,
+    account: async () => readAgyAccount(),
     async run(opts: ProviderRunOptions): Promise<void> {
       const cli = findSpawnableCli(AGY_CLI_COMMAND);
       if (!cli) {

@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { ProviderEvent } from '../provider.ts';
 import {
@@ -6,6 +9,8 @@ import {
   buildAgyArgs,
   createAgyMapper,
   parseAgyModels,
+  parseJwtEmail,
+  readAgyAccount,
 } from './agy.ts';
 
 describe('parseAgyModels', () => {
@@ -245,5 +250,45 @@ describe('createAgyMapper', () => {
       { type: 'error', text: 'Quota exceeded' },
       { type: 'result', durationMs: 1200, costUsd: null },
     ]);
+  });
+});
+
+function fakeJwt(payload: Record<string, unknown>): string {
+  const header = Buffer.from(JSON.stringify({ alg: 'RS256' })).toString('base64url');
+  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  return `${header}.${body}.sig`;
+}
+
+describe('parseJwtEmail & readAgyAccount', () => {
+  it('extracts email from JWT payload and handles malformed tokens', () => {
+    expect(parseJwtEmail(fakeJwt({ email: 'user@example.com', name: 'Test User' }))).toBe(
+      'user@example.com',
+    );
+    expect(parseJwtEmail(fakeJwt({ name: 'Fallback Name' }))).toBe('Fallback Name');
+    expect(parseJwtEmail('not-a-jwt')).toBeNull();
+    expect(parseJwtEmail('a.!!!.c')).toBeNull();
+  });
+
+  it('reads active account from antigravity-oauth-token in home dir', () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'agy-acct-'));
+    try {
+      expect(readAgyAccount(tmp)).toBeNull();
+
+      const cliDir = path.join(tmp, '.gemini', 'antigravity-cli');
+      mkdirSync(cliDir, { recursive: true });
+      writeFileSync(
+        path.join(cliDir, 'antigravity-oauth-token'),
+        JSON.stringify({ id_token: fakeJwt({ email: 'alt-account@gmail.com' }) }),
+      );
+      expect(readAgyAccount(tmp)).toBe('alt-account@gmail.com');
+
+      writeFileSync(
+        path.join(cliDir, 'antigravity-oauth-token'),
+        JSON.stringify({ id_token_email: 'refreshed-account@gmail.com' }),
+      );
+      expect(readAgyAccount(tmp)).toBe('refreshed-account@gmail.com');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

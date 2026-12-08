@@ -3879,6 +3879,8 @@ const Close: Page = () => {
 };
 
 Cover.transition = morphTransition;
+
+const Page13: Page = () => <Stage footer={false}></Stage>;
 Problem.transition = morphTransition;
 Product.transition = morphTransition;
 

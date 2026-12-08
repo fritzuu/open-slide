@@ -9,6 +9,8 @@ import {
   Pencil,
   Plus,
   Presentation,
+  RotateCw,
+  User,
   X,
 } from 'lucide-react';
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
@@ -23,6 +25,7 @@ import {
   deleteSession,
   importPptxAsTheme,
   openSessionInHost,
+  refreshStatus,
   removeReferenceDir,
   respond,
   sendMessage,
@@ -65,6 +68,7 @@ export function AgentPanel({
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
   const [manage, setManage] = useState(false);
+  const [refreshingAccount, setRefreshingAccount] = useState(false);
   const [view, setView] = useState<'chat' | 'history'>('chat');
   const navigate = useNavigate();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -298,6 +302,43 @@ export function AgentPanel({
           </Button>
         </div>
       </header>
+
+      {connected && !showConnect && provider?.account && (
+        <div
+          className="relative z-10 flex shrink-0 items-center justify-between gap-2 border-y border-hairline bg-muted/40 px-3 py-1 text-[11px] text-muted-foreground"
+          title={`${provider.name} account: ${provider.account}`}
+        >
+          <span className="flex min-w-0 items-center gap-1.5">
+            <User className="size-3 shrink-0 opacity-75" aria-hidden />
+            <span className="truncate font-mono text-[10.5px] text-foreground/85">
+              {provider.account}
+            </span>
+          </span>
+          <button
+            type="button"
+            disabled={refreshingAccount}
+            aria-label="Refresh active account"
+            title="Refresh active account"
+            onClick={async () => {
+              setRefreshingAccount(true);
+              try {
+                await refreshStatus();
+              } finally {
+                setRefreshingAccount(false);
+              }
+            }}
+            className="inline-flex size-5 shrink-0 items-center justify-center rounded-[4px] text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
+          >
+            <RotateCw
+              className={cn(
+                'size-2.5',
+                refreshingAccount && 'animate-spin motion-reduce:animate-none',
+              )}
+              aria-hidden
+            />
+          </button>
+        </div>
+      )}
 
       {loading ? (
         <p className="px-4 py-5 text-[12px] text-muted-foreground">{t.agent.statusLoading}…</p>

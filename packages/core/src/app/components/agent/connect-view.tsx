@@ -1,4 +1,4 @@
-import { Check, Loader2, RotateCw, Terminal } from 'lucide-react';
+import { Check, Loader2, RotateCw, Terminal, User } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -140,6 +140,15 @@ function ProviderCard({
             <Terminal className="size-3" aria-hidden />
             {cliLabel}
           </p>
+          {provider.account && (
+            <p
+              className="mt-0.5 flex items-center gap-1 text-[11px] text-foreground/80"
+              title={provider.account}
+            >
+              <User className="size-3 shrink-0 text-muted-foreground" aria-hidden />
+              <span className="truncate font-mono text-[10.5px]">{provider.account}</span>
+            </p>
+          )}
         </div>
         {provider.ready ? (
           <span className="inline-flex items-center gap-1 rounded-[5px] bg-emerald-500/10 px-2 py-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">

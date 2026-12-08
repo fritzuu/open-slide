@@ -1,8 +1,13 @@
-import { Check, ChevronDown, Settings2 } from 'lucide-react';
+import { Check, ChevronDown, RotateCw, Settings2, User } from 'lucide-react';
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { resolveModelChoice, setModelChoice, type useAgentStatus } from '@/lib/agent/use-agent';
+import {
+  refreshStatus,
+  resolveModelChoice,
+  setModelChoice,
+  type useAgentStatus,
+} from '@/lib/agent/use-agent';
 import { format, useLocale } from '@/lib/use-locale';
 import { cn } from '@/lib/utils';
 import type { AgentEffort, AgentModelOption, AgentProviderId } from '../../../agent/types';
@@ -88,6 +93,29 @@ export function ModelMenu({
                 {p.name}
               </button>
             ))}
+          </div>
+        )}
+
+        {shown?.account && (
+          <div
+            className="mb-1.5 flex items-center justify-between gap-2 rounded-[5px] bg-muted/50 px-2 py-1 text-[11px] text-muted-foreground"
+            title={shown.account}
+          >
+            <span className="flex min-w-0 items-center gap-1.5">
+              <User className="size-3 shrink-0 opacity-75" aria-hidden />
+              <span className="truncate font-mono text-[10.5px] text-foreground/85">
+                {shown.account}
+              </span>
+            </span>
+            <button
+              type="button"
+              aria-label="Refresh account"
+              title="Refresh account"
+              onClick={() => void refreshStatus()}
+              className="inline-flex size-5 shrink-0 items-center justify-center rounded-[4px] hover:bg-muted hover:text-foreground"
+            >
+              <RotateCw className="size-2.5" aria-hidden />
+            </button>
           </div>
         )}
 

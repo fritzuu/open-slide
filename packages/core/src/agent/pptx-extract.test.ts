@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { strToU8, zipSync } from 'fflate';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { generatePptxDeckTsx, writeGeneratedPptxDeck } from './pptx-codegen.ts';
 import { buildImportPptxThemePrompt, extractPptxData, savePptxImport } from './pptx-extract.ts';
 
 function makeSamplePptx(): Uint8Array {
@@ -103,7 +104,7 @@ describe('extractPptxData', () => {
     expect(extraction.slides).toHaveLength(1);
 
     const [slide] = extraction.slides;
-    expect(slide.background).toEqual({ color: '#111318', image: null });
+    expect(slide.background).toEqual({ color: '#111318', gradient: null, image: null });
     expect(slide.transition).toEqual({ type: 'fade', speed: 'med', durationMs: 500 });
     expect(slide.animations).toEqual([{ presetClass: 'entr', presetId: '10', durationMs: 450 }]);
     expect(slide.elements[0]).toMatchObject({
@@ -128,6 +129,7 @@ describe('savePptxImport & buildImportPptxThemePrompt', () => {
       sourceFilename: 'My Canva Deck.pptx',
       userCwd: tmpDir,
       globalAssetsRoot: path.join(tmpDir, 'assets'),
+      renderReferences: false,
     });
 
     expect(existsSync(path.join(tmpDir, saved.summaryRelPath))).toBe(true);
@@ -142,5 +144,112 @@ describe('savePptxImport & buildImportPptxThemePrompt', () => {
     expect(prompt).toContain('themes/my-canva-deck.md');
     expect(prompt).toContain('themes/my-canva-deck.demo.tsx');
     expect(prompt).toContain("Preserve the template's transitions and animations");
+  });
+});
+
+describe('high-fidelity OOXML extraction & 1:1 TSX codegen', () => {
+  it('preserves Z-order, resolves <p:grpSp> transforms, gradients, opacity, and normalizes Canva 2x font sizes', () => {
+    const presentationXml = `<?xml version="1.0" encoding="UTF-8"?>
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:sldSz cx="18288000" cy="10287000"/>
+</p:presentation>`;
+
+    const slide1Xml = `<?xml version="1.0" encoding="UTF-8"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+       xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+       xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:cSld>
+    <p:spTree>
+      <p:pic>
+        <p:blipFill><a:blip r:embed="rId2"/></p:blipFill>
+        <p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="18288000" cy="10287000"/></a:xfrm></p:spPr>
+      </p:pic>
+      <p:grpSp>
+        <p:grpSpPr>
+          <a:xfrm>
+            <a:off x="1828800" y="1028700"/><a:ext cx="9144000" cy="5143500"/>
+            <a:chOff x="0" y="0"/><a:chExt cx="1000" cy="1000"/>
+          </a:xfrm>
+        </p:grpSpPr>
+        <p:sp>
+          <p:spPr>
+            <a:xfrm rot="5400000"><a:off x="500" y="200"/><a:ext cx="500" cy="400"/></a:xfrm>
+            <a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 25000"/></a:avLst></a:prstGeom>
+            <a:gradFill>
+              <a:gsLst>
+                <a:gs pos="0"><a:srgbClr val="7363A8"/></a:gs>
+                <a:gs pos="100000"><a:srgbClr val="85D0B6"><a:alpha val="50000"/></a:srgbClr></a:gs>
+              </a:gsLst>
+              <a:lin ang="5400000"/>
+            </a:gradFill>
+          </p:spPr>
+          <p:txBody>
+            <a:p>
+              <a:pPr algn="ctr"/>
+              <a:r>
+                <a:rPr sz="2400" b="1"><a:srgbClr val="FFFFFF"/><a:latin typeface="DM Sans Bold"/></a:rPr>
+                <a:t>Grouped Card</a:t>
+              </a:r>
+            </a:p>
+          </p:txBody>
+        </p:sp>
+      </p:grpSp>
+    </p:spTree>
+  </p:cSld>
+</p:sld>`;
+
+    const slide1Rels = `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId2" Target="../media/bg.png"/>
+</Relationships>`;
+
+    const bytes = zipSync({
+      'ppt/presentation.xml': strToU8(presentationXml),
+      'ppt/slides/slide1.xml': strToU8(slide1Xml),
+      'ppt/slides/_rels/slide1.xml.rels': strToU8(slide1Rels),
+      'ppt/media/bg.png': new Uint8Array([137, 80, 78, 71]),
+    });
+
+    const { extraction } = extractPptxData(bytes, 'Canva 2x Deck.pptx');
+    const [slide] = extraction.slides;
+    // Z-order: background image comes BEFORE grouped shape
+    expect(slide.elements).toHaveLength(2);
+    expect(slide.elements[0].kind).toBe('image');
+    expect(slide.elements[1].kind).toBe('shape');
+
+    const shape = slide.elements[1];
+    if (shape.kind !== 'shape') throw new Error('expected shape');
+    // Group starts at 10% x, width 50%; child at 500/1000 -> xPct = 10 + 25 = 35%, wPct = 25%
+    expect(shape.bounds).toMatchObject({ xPct: 35, yPct: 20, wPct: 25, hPct: 20 });
+    expect(shape.rotationDeg).toBe(90);
+    expect(shape.gradient?.css).toContain(
+      'linear-gradient(180deg, #7363A8 0%, rgba(133, 208, 182, 0.5) 100%)',
+    );
+    // Canva 2x (1440pt wide) -> 24pt scales to 32px on 1920px stage
+    expect(shape.runs[0].sizePx).toBe(32);
+
+    const tsx = generatePptxDeckTsx({
+      extraction,
+      assetsImportPrefix: '../../assets/pptx-import/canva-2x-deck',
+    });
+    expect(tsx).toContain(`import asset0 from "../../assets/pptx-import/canva-2x-deck/bg.png";`);
+    expect(tsx).toContain('export const design: DesignSystem =');
+    expect(tsx).toContain('export const meta: SlideMeta =');
+    expect(tsx).toContain('Grouped Card');
+    expect(tsx).toContain('export default [Slide1] satisfies Page[];');
+  });
+
+  it('writes a 1:1 slide deck file to slides/<slug>/index.tsx', async () => {
+    const { extraction } = extractPptxData(makeSamplePptx(), 'Thesis Deck.pptx');
+    const out = await writeGeneratedPptxDeck({
+      extraction,
+      slidesRoot: path.join(tmpDir, 'slides'),
+      globalAssetsRoot: path.join(tmpDir, 'assets'),
+      userCwd: tmpDir,
+    });
+    expect(out.slideId).toBe('thesis-deck');
+    expect(out.slideRelPath).toBe(path.join('slides', 'thesis-deck', 'index.tsx'));
+    const written = await readFile(path.join(tmpDir, out.slideRelPath), 'utf8');
+    expect(written).toContain('Pitch Deck Title');
   });
 });

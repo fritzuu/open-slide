@@ -38,6 +38,7 @@ export type AgentProviderStatus = {
   cliFound: boolean;
   cliVersion: string | null;
   ready: boolean;
+  account?: string | null;
   models: AgentModelOption[];
 };
 

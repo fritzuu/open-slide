@@ -11,9 +11,10 @@ async function providerStatus(
 ): Promise<AgentProviderStatus> {
   const sdk = provider.sdkPackage ? resolveAgentPackage(userCwd, provider.sdkPackage) : null;
   const cliPath = findOnPath(provider.cliCommand);
-  const [cliVersion, models] = await Promise.all([
+  const [cliVersion, models, account] = await Promise.all([
     cliPath ? commandVersion(cliPath) : null,
     provider.models(),
+    provider.account ? provider.account() : null,
   ]);
   return {
     id: provider.id,
@@ -24,6 +25,7 @@ async function providerStatus(
     cliFound: cliPath !== null,
     cliVersion,
     ready: provider.sdkPackage ? sdk !== null : cliPath !== null,
+    account,
     models,
   };
 }

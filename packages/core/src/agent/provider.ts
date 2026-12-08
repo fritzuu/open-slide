@@ -53,6 +53,7 @@ export interface AgentProvider {
   askInstruction: string;
   canRewind: boolean;
   models(): Promise<AgentModelOption[]>;
+  account?(): Promise<string | null>;
   run(opts: ProviderRunOptions): Promise<void>;
 }
 

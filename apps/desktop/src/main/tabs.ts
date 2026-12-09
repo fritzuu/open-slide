@@ -195,6 +195,13 @@ export class TabManager {
     return this.confirm(this.tabs, intent);
   }
 
+  allowAllUnloads() {
+    for (const tab of this.tabs) {
+      const contents = tab.view?.webContents;
+      if (contents && !contents.isDestroyed()) this.allowedUnloads.add(contents);
+    }
+  }
+
   setTranslucent(translucent: boolean) {
     for (const view of this.pageViews()) {
       if (view && !view.webContents.isDestroyed()) {
@@ -226,10 +233,17 @@ export class TabManager {
     this.baseUrl = url;
     this.destroySpare();
     if (url && previous) {
+      const previousOrigin = originOf(previous);
       for (const tab of this.tabs) {
-        if (!tab.view) continue;
-        const current = new URL(tab.view.webContents.getURL() || previous);
-        this.load(tab.view.webContents, pathOf(current));
+        if (!tab.view || tab.view.webContents.isDestroyed()) continue;
+        const currentUrl = tab.view.webContents.getURL();
+        const nextPath =
+          previousOrigin !== null &&
+          isHttpUrl(currentUrl) &&
+          originOf(currentUrl) === previousOrigin
+            ? pathOf(new URL(currentUrl))
+            : this.pathFor(tab);
+        this.load(tab.view.webContents, nextPath);
       }
     }
     this.layout();
@@ -247,12 +261,13 @@ export class TabManager {
   activate(id: string) {
     if (!this.find(id)) return;
     this.switcher.close();
+    if (this.fullscreenTab && this.fullscreenTab.id !== id) this.leaveHtmlFullscreen();
     const previous = this.active();
     this.activeId = id;
     this.recent = [id, ...this.recent.filter((other) => other !== id)];
     if (previous && previous.id !== id) this.refreshCover(previous);
     this.layout();
-    this.active()?.view?.webContents.focus();
+    this.focusOwner();
     this.changed();
   }
 
@@ -371,7 +386,10 @@ export class TabManager {
   }
 
   destroy() {
+    this.allowAllUnloads();
     this.switcher.destroy();
+    this.fullscreenTab = null;
+    this.exitOwnedFullscreen();
     for (const tab of this.tabs) this.destroyView(tab);
     this.destroySpare();
     this.cancelWarm();
@@ -436,7 +454,11 @@ export class TabManager {
     const index = this.tabs.findIndex((t) => t.id === this.activeId);
     this.tabs = this.tabs.filter((t) => !gone.includes(t));
     this.recent = this.recent.filter((id) => this.find(id));
-    for (const tab of gone) this.destroyView(tab);
+    for (const tab of gone) {
+      const contents = tab.view?.webContents;
+      if (contents && !contents.isDestroyed()) this.allowedUnloads.add(contents);
+      this.destroyView(tab);
+    }
     if (this.fullscreenTab && gone.includes(this.fullscreenTab)) this.leaveHtmlFullscreen();
     if (this.active()) {
       this.changed();
@@ -489,9 +511,17 @@ export class TabManager {
   }
 
   private focusOwner() {
-    if (this.switcher.active) this.switcher.contents?.focus();
-    else if (this.overlay) this.opts.window.webContents.focus();
-    else (this.fullscreenTab ?? this.active())?.view?.webContents.focus();
+    if (this.opts.window.isDestroyed()) return;
+    if (this.switcher.active) {
+      if (this.switcher.contents && !this.switcher.contents.isDestroyed()) {
+        this.switcher.contents.focus();
+      }
+    } else if (this.overlay) {
+      if (!this.opts.window.webContents.isDestroyed()) this.opts.window.webContents.focus();
+    } else {
+      const contents = (this.fullscreenTab ?? this.active())?.view?.webContents;
+      if (contents && !contents.isDestroyed()) contents.focus();
+    }
   }
 
   // A view takes the keys the moment its first page starts loading, hidden or not.
@@ -589,10 +619,13 @@ export class TabManager {
   }
 
   private adopt(contents: WebContents, path: string) {
+    if (contents.isDestroyed()) return;
     this.adopting.add(contents);
     contents.setBackgroundThrottling(false);
     setTimeout(() => this.adopted(contents), ADOPT_TIMEOUT_MS);
-    const dropSparePageFromHistory = () => contents.navigationHistory.clear();
+    const dropSparePageFromHistory = () => {
+      if (!contents.isDestroyed()) contents.navigationHistory.clear();
+    };
     contents.once('did-navigate-in-page', dropSparePageFromHistory);
     contents.send('host:navigate', path);
     this.scheduleWarm();
@@ -600,8 +633,14 @@ export class TabManager {
 
   private takeSpare(): WebContentsView | null {
     const spare = this.spare;
+    if (!spare) return null;
+    if (spare.webContents.isDestroyed()) {
+      this.spare = null;
+      return null;
+    }
+    if (!this.loaded.has(spare.webContents)) return null;
     this.spare = null;
-    return spare && !spare.webContents.isDestroyed() ? spare : null;
+    return spare;
   }
 
   private createSpare() {
@@ -649,9 +688,14 @@ export class TabManager {
 
   private destroyView(tab: Tab) {
     const view = tab.view;
-    if (!view) return;
+    if (!view) {
+      if (this.fullscreenTab === tab) this.leaveHtmlFullscreen();
+      return;
+    }
+    if (!view.webContents.isDestroyed()) this.allowedUnloads.add(view.webContents);
     tab.view = null;
     this.disposeView(view);
+    if (this.fullscreenTab === tab) this.leaveHtmlFullscreen();
   }
 
   private disposeView(view: WebContentsView) {
@@ -737,8 +781,9 @@ export class TabManager {
   }
 
   private keepRole(tab: Tab, contents: WebContents, href: string) {
+    if (!this.isServerUrl(href)) return;
     const url = new URL(href);
-    if (!this.isServerUrl(href) || url.pathname === SPARE_PATH) return;
+    if (url.pathname === SPARE_PATH) return;
     const deck = deckIdFromPath(url.pathname);
     if (tab.kind === 'deck') {
       if (deck && deck !== tab.slideId) {
@@ -826,6 +871,7 @@ export class TabManager {
   private recoverFromCrashes(tab: Tab, contents: WebContents) {
     contents.on('render-process-gone', (_e, details) => {
       if (details.reason === 'clean-exit') return;
+      if (this.fullscreenTab === tab) this.leaveHtmlFullscreen();
       const now = Date.now();
       const recent = (this.crashes.get(tab) ?? []).filter((at) => now - at < CRASH_WINDOW_MS);
       recent.push(now);

@@ -164,6 +164,18 @@ describe('UnsavedGuard', () => {
     expect(await first).toBe(true);
     expect(prompt).toHaveBeenCalledOnce();
   });
+
+  it('stops asking about a page after Discard Changes even if abandon fails', async () => {
+    const { prompt } = prompts('Save', 'Discard Changes');
+    const deck = page('Roadmap', DRAFT, {
+      save: { ok: false, error: 'disk is full' },
+      abandon: { ok: false, error: 'renderer busy' },
+    });
+
+    expect(await new UnsavedGuard(prompt).confirm([deck], 'close')).toBe(true);
+    expect(deck.settle.mock.calls.map(([action]) => action)).toEqual(['save', 'abandon']);
+    expect(deck.status).toHaveBeenCalledOnce();
+  });
 });
 
 describe('UnsavedChannel', () => {
@@ -235,5 +247,30 @@ describe('UnsavedChannel', () => {
     const result = await outcome;
     expect(result.ok).toBe(false);
     expect(result.ok ? 0 : result.error.length).toBeLessThanOrEqual(400);
+  });
+
+  it('returns null immediately when contents is already destroyed', async () => {
+    const channel = new UnsavedChannel();
+    const { contents: tab, sent } = contents();
+    const destroyed = Object.assign(tab, { isDestroyed: () => true });
+
+    expect(await channel.page(destroyed, 'Deck', () => {}).status()).toBeNull();
+    expect(sent).toEqual([]);
+  });
+
+  it('handles listener teardown errors when contents is destroyed mid-flight', async () => {
+    const channel = new UnsavedChannel();
+    const { contents: tab, emitter } = contents();
+    Object.assign(tab, {
+      isDestroyed: () => false,
+      off: () => {
+        throw new Error('Object has been destroyed');
+      },
+    });
+    const status = channel.page(tab, 'Deck', () => {}).status();
+
+    emitter.emit('destroyed');
+
+    expect(await status).toBeNull();
   });
 });

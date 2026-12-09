@@ -166,4 +166,41 @@ describe.skipIf(process.platform === 'win32')('run', () => {
     }).done;
     expect(result.code).toBe(-1);
   });
+
+  it('settles promptly when a terminated process exits cleanly on SIGTERM', async () => {
+    let output = '';
+    const handle = node("console.log('ready'); setInterval(() => {}, 1000)", {
+      killGraceMs: 5000,
+      onChunk: (chunk) => {
+        output += chunk;
+      },
+    });
+    while (!output.includes('ready')) await pause(10);
+
+    const started = Date.now();
+    await handle.terminate();
+
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
+  it('preserves final stdout flushed during SIGTERM shutdown while settling promptly', async () => {
+    let output = '';
+    const handle = node(
+      "process.on('SIGTERM', () => { process.stdout.write('goodbye\\n', () => process.exit(0)); }); console.log('ready'); setInterval(() => {}, 1000)",
+      {
+        killGraceMs: 5000,
+        onChunk: (chunk) => {
+          output += chunk;
+        },
+      },
+    );
+    while (!output.includes('ready')) await pause(10);
+
+    const started = Date.now();
+    await handle.terminate();
+    const result = await handle.done;
+
+    expect(Date.now() - started).toBeLessThan(500);
+    expect(result.output).toContain('goodbye');
+  });
 });

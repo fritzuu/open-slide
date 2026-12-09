@@ -305,6 +305,41 @@ describe('opening a workspace', () => {
     expect(started()).toEqual([`start: ${first}`, `start: ${second}`]);
     expect(controller.current?.root).toBe(second);
   });
+
+  it('aborts workspace switch when shutdown happens before or during prompts', async () => {
+    const root = project(path.join(fixture.home, 'closing-deck'));
+    const { controller } = setup();
+    controller.shutdown();
+
+    expect(await controller.open(root, 'shell')).toEqual({ ok: true });
+    expect(started()).toEqual([]);
+    expect(controller.current).toBe(null);
+  });
+
+  it('restarts the server in finally when install throws', async () => {
+    const root = project(path.join(fixture.home, 'install-deck'));
+    const markInstalling = vi.fn();
+    const start = vi.fn(async () => {});
+    const controller = new WorkspaceController({
+      tabs: () => null,
+      server: { start, markInstalling },
+      ensureWindow: async () => ({}) as never,
+      env: async () => {
+        throw new Error('env failed');
+      },
+      log: () => {},
+      prepare: async () => {},
+      removeCache: () => {},
+      onChange: () => {},
+    });
+    controller.current = { root, name: 'install-deck' };
+
+    const result = await controller.install();
+
+    expect(result).toEqual({ ok: false, error: 'env failed' });
+    expect(markInstalling).toHaveBeenCalledOnce();
+    expect(start).toHaveBeenCalledExactlyOnceWith(root);
+  });
 });
 
 describe('choosing a folder', () => {

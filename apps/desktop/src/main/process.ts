@@ -5,6 +5,7 @@ import { isWindows } from './platform';
 const OUTPUT_LIMIT = 64 * 1024;
 const KILL_GRACE_MS = 2000;
 const PIPE_DRAIN_MS = 1000;
+const GROUP_POLL_MS = 50;
 const ANSI_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[ -/]*[@-~]`, 'g');
 
 type RunOptions = {
@@ -57,6 +58,15 @@ function signalTree(child: ChildProcess, signal: NodeJS.Signals) {
   }
 }
 
+function processGroupGone(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
+    return false;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ESRCH';
+  }
+}
+
 export function run(cmd: string, args: string[], opts: RunOptions): RunHandle {
   const ownProcessGroup = !isWindows;
   const child = spawn(cmd, args, {
@@ -74,6 +84,7 @@ export function run(cmd: string, args: string[], opts: RunOptions): RunHandle {
   let settled = false;
   let settle: (code: number | null) => void = () => {};
   const timers = new Set<NodeJS.Timeout>();
+  let groupPoll: NodeJS.Timeout | null = null;
   const later = (fn: () => void, ms: number) => {
     const timer = setTimeout(() => {
       timers.delete(timer);
@@ -97,6 +108,10 @@ export function run(cmd: string, args: string[], opts: RunOptions): RunHandle {
       if (settled) return;
       settled = true;
       for (const timer of timers) clearTimeout(timer);
+      if (groupPoll) {
+        clearInterval(groupPoll);
+        groupPoll = null;
+      }
       running.delete(handle);
       child.stdout?.destroy();
       child.stderr?.destroy();
@@ -104,10 +119,21 @@ export function run(cmd: string, args: string[], opts: RunOptions): RunHandle {
     };
   });
 
+  const canSettleStopped = () =>
+    ownProcessGroup &&
+    child.pid !== undefined &&
+    (child.exitCode !== null || child.signalCode !== null) &&
+    processGroupGone(child.pid);
+
   const terminate = () => {
     if (!settled && !stopping) {
       stopping = true;
       signalTree(child, 'SIGTERM');
+      if (ownProcessGroup && child.pid !== undefined) {
+        groupPoll = setInterval(() => {
+          if (canSettleStopped()) settle(child.exitCode);
+        }, GROUP_POLL_MS);
+      }
       later(() => {
         signalTree(child, 'SIGKILL');
         later(() => settle(child.exitCode), PIPE_DRAIN_MS);
@@ -124,11 +150,11 @@ export function run(cmd: string, args: string[], opts: RunOptions): RunHandle {
     const neverSpawned = child.pid === undefined;
     if (neverSpawned) settle(-1);
   });
-  const settleUnlessStopping = (code: number | null) => {
-    if (!stopping) settle(code);
+  const settleIfReady = (code: number | null) => {
+    if (!stopping || canSettleStopped()) settle(code);
   };
-  child.on('exit', (code) => later(() => settleUnlessStopping(code), PIPE_DRAIN_MS));
-  child.on('close', settleUnlessStopping);
+  child.on('exit', (code) => later(() => settleIfReady(code), PIPE_DRAIN_MS));
+  child.on('close', settleIfReady);
   if (opts.timeoutMs) {
     later(() => {
       if (stopping) return;

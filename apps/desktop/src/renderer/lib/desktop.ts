@@ -46,8 +46,14 @@ function createStore<T>(initial: T) {
 }
 
 const appState = createStore<AppState | null>(null);
-void desktop.getState().then(appState.set);
-desktop.onState(appState.set);
+let receivedStatePush = false;
+desktop.onState((next) => {
+  receivedStatePush = true;
+  appState.set(next);
+});
+void desktop.getState().then((initial) => {
+  if (!receivedStatePush) appState.set(initial);
+});
 
 export function useAppState(): AppState | null {
   return useSyncExternalStore(appState.subscribe, appState.get);
@@ -118,8 +124,19 @@ export function useWindowAppearance() {
   }, [accent]);
 
   useEffect(() => {
+    let active = true;
+    let receivedFocusPush = false;
     const apply = (focused: boolean) => root.toggleAttribute('data-inactive', !focused);
-    void desktop.window.isFocused().then(apply);
-    return desktop.window.onFocus(apply);
+    const unsubscribe = desktop.window.onFocus((focused) => {
+      receivedFocusPush = true;
+      apply(focused);
+    });
+    void desktop.window.isFocused().then((focused) => {
+      if (active && !receivedFocusPush) apply(focused);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, []);
 }

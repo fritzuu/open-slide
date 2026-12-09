@@ -41,6 +41,10 @@ function parseOutcome(payload: unknown): UnsavedOutcome {
   return { ok: false, error: message.slice(0, ERROR_LIMIT) };
 }
 
+function isDestroyed(contents: WebContents): boolean {
+  return typeof contents.isDestroyed === 'function' && contents.isDestroyed();
+}
+
 export class UnsavedChannel {
   private readonly waiting = new Map<
     number,
@@ -67,6 +71,7 @@ export class UnsavedChannel {
     action: 'query' | UnsavedAction,
     timeoutMs: number,
   ): Promise<unknown> {
+    if (isDestroyed(contents)) return Promise.resolve(null);
     return new Promise((resolve) => {
       const request = ++this.sequence;
       const gone = () => finish(null);
@@ -74,14 +79,18 @@ export class UnsavedChannel {
       const finish = (payload: unknown) => {
         if (!this.waiting.delete(request)) return;
         clearTimeout(timer);
-        contents.off('destroyed', gone);
-        contents.off('render-process-gone', gone);
+        if (!isDestroyed(contents)) {
+          try {
+            contents.off('destroyed', gone);
+            contents.off('render-process-gone', gone);
+          } catch {}
+        }
         resolve(payload);
       };
       this.waiting.set(request, { contents, finish });
-      contents.once('destroyed', gone);
-      contents.once('render-process-gone', gone);
       try {
+        contents.once('destroyed', gone);
+        contents.once('render-process-gone', gone);
         contents.send('host:unsaved', request, action);
       } catch {
         finish(null);
@@ -151,6 +160,8 @@ export class UnsavedGuard {
       if (failed.length === 0) continue;
       if (!(await this.confirmDiscarding(failed))) return false;
       await Promise.all(failed.map(({ page }) => page.settle('abandon')));
+      const abandoned = new Set(failed.map(({ page }) => page));
+      asking = asking.filter((page) => !abandoned.has(page));
     }
   }
 

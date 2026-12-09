@@ -70,6 +70,7 @@ vi.mock('./process', () => ({
 
 describe('installCli coalesced progress', () => {
   beforeEach(() => {
+    fixture.tarballGate = null;
     fixture.base = mkdtempSync(path.join(tmpdir(), 'open-slide-agent-cli-'));
     fixture.appPath = path.join(fixture.base, 'app');
     fixture.userData = path.join(fixture.base, 'userData');
@@ -109,5 +110,30 @@ describe('installCli coalesced progress', () => {
 
     const total = fixture.chunk1.length + fixture.chunk2.length;
     expect(secondUpdates.at(-1)).toEqual({ received: total, total });
+  });
+
+  it('isolates throwing progress listeners from sibling listeners and the shared install', async () => {
+    const { installCli } = await import('./agent-cli');
+    const siblingUpdates: { received: number; total: number | null }[] = [];
+
+    const first = installCli('claude', () => {
+      throw new Error('listener boom');
+    });
+    await vi.waitFor(() => expect(fixture.tarballGate).not.toBeNull());
+
+    const second = installCli('claude', (p) => siblingUpdates.push(p));
+    const third = installCli('claude', () => {
+      throw new Error('replay boom');
+    });
+
+    fixture.tarballGate?.();
+    await expect(Promise.all([first, second, third])).resolves.toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+
+    const total = fixture.chunk1.length + fixture.chunk2.length;
+    expect(siblingUpdates.at(-1)).toEqual({ received: total, total });
   });
 });

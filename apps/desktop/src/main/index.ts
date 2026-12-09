@@ -284,6 +284,7 @@ const quitGate = new QuitGate({
 
 async function restartServer() {
   if (tabs && !(await tabs.confirmLeave('restart'))) return;
+  tabs?.allowAllUnloads?.();
   await server.restart();
 }
 

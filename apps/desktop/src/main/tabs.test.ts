@@ -549,6 +549,27 @@ describe('TabManager stability', () => {
     expect(other.contents.reloads).toBe(0);
   });
 
+  it('prevents unload reload loops during reset and destroy', async () => {
+    const { manager, open } = setup();
+    const deck = await open('roadmap');
+    let unloadPrevented = false;
+    const origClose = deck.contents.close.bind(deck.contents);
+    deck.contents.close = () => {
+      const event = {
+        preventDefault: () => {
+          unloadPrevented = true;
+        },
+      };
+      deck.contents.emit('will-prevent-unload', event);
+      origClose();
+    };
+
+    manager.reset({ decks: [], active: null });
+
+    expect(unloadPrevented).toBe(true);
+    expect(deck.contents.reloads).toBe(0);
+  });
+
   it('does not adopt an unloaded spare view', async () => {
     const { manager, open } = setup();
     await open('first');

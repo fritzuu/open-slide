@@ -153,13 +153,7 @@ export function run(cmd: string, args: string[], opts: RunOptions): RunHandle {
   const settleIfReady = (code: number | null) => {
     if (!stopping || canSettleStopped()) settle(code);
   };
-  child.on('exit', (code) => {
-    if (stopping && canSettleStopped()) {
-      settle(code);
-      return;
-    }
-    later(() => settleIfReady(code), PIPE_DRAIN_MS);
-  });
+  child.on('exit', (code) => later(() => settleIfReady(code), PIPE_DRAIN_MS));
   child.on('close', settleIfReady);
   if (opts.timeoutMs) {
     later(() => {

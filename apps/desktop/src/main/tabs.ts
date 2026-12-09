@@ -386,6 +386,7 @@ export class TabManager {
   }
 
   destroy() {
+    this.allowAllUnloads();
     this.switcher.destroy();
     this.fullscreenTab = null;
     this.exitOwnedFullscreen();
@@ -691,6 +692,7 @@ export class TabManager {
       if (this.fullscreenTab === tab) this.leaveHtmlFullscreen();
       return;
     }
+    if (!view.webContents.isDestroyed()) this.allowedUnloads.add(view.webContents);
     tab.view = null;
     this.disposeView(view);
     if (this.fullscreenTab === tab) this.leaveHtmlFullscreen();

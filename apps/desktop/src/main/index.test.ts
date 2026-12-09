@@ -21,6 +21,7 @@ const fixture = vi.hoisted(() => ({
   events: [] as string[],
   trusted: new Set<string>(),
   leave: true,
+  switcherContents: { send: vi.fn() },
 }));
 
 vi.mock('electron', async () => {
@@ -155,11 +156,15 @@ vi.mock('./tabs', () => ({
   TabManager: class {
     info = { tabs: [], activeTabId: null };
     session = { decks: [], active: null };
+    switcherContents = fixture.switcherContents;
     reset() {}
     destroy() {
       fixture.events.push('tabs-destroyed');
     }
     setBaseUrl() {}
+    allowAllUnloads() {
+      fixture.events.push('allow-all-unloads');
+    }
     async confirmLeave(intent: string) {
       fixture.events.push(`confirm-leave: ${intent}`);
       return fixture.leave;
@@ -309,13 +314,28 @@ describe('main window lifecycle', () => {
     expect(fixture.events).not.toContain(`forget: ${root}`);
   });
 
-  it('returns null from workspace:choose-parent when main window is destroyed', async () => {
+  it('rejects workspace:choose-parent from a destroyed window sender', () => {
     const win = fixture.windows.at(-1);
     if (!win) throw new Error('expected a window');
     const sender = win.webContents;
     const chooseParent = fixture.handlers.get('workspace:choose-parent');
     win.dead = true;
-    expect(() => chooseParent?.({ sender })).toThrow('Rejected workspace:choose-parent');
-    win.dead = false;
+    try {
+      expect(() => chooseParent?.({ sender })).toThrow('Rejected workspace:choose-parent');
+    } finally {
+      win.dead = false;
+    }
+  });
+
+  it('returns null from workspace:choose-parent when main window is destroyed', async () => {
+    const win = fixture.windows.at(-1);
+    if (!win) throw new Error('expected a window');
+    const chooseParent = fixture.handlers.get('workspace:choose-parent');
+    win.dead = true;
+    try {
+      expect(await chooseParent?.({ sender: fixture.switcherContents })).toBeNull();
+    } finally {
+      win.dead = false;
+    }
   });
 });

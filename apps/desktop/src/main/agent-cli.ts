@@ -157,7 +157,11 @@ export function installCli(id: AgentId, onProgress: ProgressListener): Promise<v
   const running = installs.get(id);
   if (running) {
     running.listeners.add(onProgress);
-    if (running.lastProgress) onProgress(running.lastProgress);
+    if (running.lastProgress) {
+      try {
+        onProgress(running.lastProgress);
+      } catch {}
+    }
     return running.done;
   }
   const abort = new AbortController();
@@ -170,7 +174,11 @@ export function installCli(id: AgentId, onProgress: ProgressListener): Promise<v
   };
   const emit = (progress: DownloadProgress) => {
     entry.lastProgress = progress;
-    for (const listener of entry.listeners) listener(progress);
+    for (const listener of entry.listeners) {
+      try {
+        listener(progress);
+      } catch {}
+    }
   };
   entry.done = download(id, abort.signal, emit).finally(() => installs.delete(id));
   installs.set(id, entry);

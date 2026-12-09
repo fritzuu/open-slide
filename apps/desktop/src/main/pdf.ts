@@ -11,15 +11,19 @@ export async function exportPdf(
   filename: unknown,
 ): Promise<boolean> {
   if (!parent) throw new Error('Rejected host:print-to-pdf from an unknown sender');
-  const name = typeof filename === 'string' ? filename.replace(/[/\\:*?"<>|]/g, '-').trim() : '';
+  if (page.isDestroyed() || parent.isDestroyed()) return false;
+  const sanitized =
+    typeof filename === 'string' ? filename.replace(/[/\\:*?"<>|]/g, '-').trim() : '';
+  const name = !sanitized || /^\.+$/.test(sanitized) ? 'slides.pdf' : sanitized;
   // Printed before the dialog, while the print document the page prepared is still in place.
   const pdf = await page.printToPDF({
     printBackground: true,
     preferCSSPageSize: true,
     margins: { top: 0, right: 0, bottom: 0, left: 0 },
   });
+  if (page.isDestroyed() || parent.isDestroyed()) return false;
   const { canceled, filePath } = await dialog.showSaveDialog(parent, {
-    defaultPath: path.join(lastDir ?? app.getPath('downloads'), name || 'slides.pdf'),
+    defaultPath: path.join(lastDir ?? app.getPath('downloads'), name),
     filters: [{ name: 'PDF', extensions: ['pdf'] }],
   });
   if (canceled || !filePath) return false;

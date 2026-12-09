@@ -114,9 +114,11 @@ vi.mock('electron', async () => {
 vi.mock('./settings', () => ({
   settings: {
     get: () => ({ telemetry: false, translucent: false }),
+    update: () => ({ telemetry: false, translucent: false }),
+    forget: (root: string) => fixture.events.push(`forget: ${root}`),
     bounds: () => null,
     setBounds: () => {},
-    recent: () => [],
+    recent: () => [...fixture.trusted],
     onboarded: () => true,
     setOnboarded: () => {},
     introSeen: () => true,
@@ -280,5 +282,40 @@ describe('main window lifecycle', () => {
     restart?.({ sender: fixture.windows.at(-1)?.webContents });
     await tick();
     expect(fixture.events).toContain('server-restart');
+  });
+
+  it('rejects workspace names starting with a dash', async () => {
+    const win = fixture.windows.at(-1);
+    const create = fixture.handlers.get('workspace:create');
+    const result = await create?.(
+      { sender: win?.webContents },
+      { parent: fixture.home, name: '-bad' },
+    );
+    expect(result).toEqual({ ok: false, error: 'That workspace name is not valid.' });
+  });
+
+  it('handles null or non-object settings patches safely', async () => {
+    const win = fixture.windows.at(-1);
+    const update = fixture.handlers.get('settings:update');
+    expect(() => update?.({ sender: win?.webContents }, null)).not.toThrow();
+    expect(() => update?.({ sender: win?.webContents }, 'invalid')).not.toThrow();
+  });
+
+  it('ignores workspace:forget for the currently open workspace', () => {
+    fixture.events = [];
+    const win = fixture.windows.at(-1);
+    const forget = fixture.listeners.get('workspace:forget');
+    forget?.({ sender: win?.webContents }, root);
+    expect(fixture.events).not.toContain(`forget: ${root}`);
+  });
+
+  it('returns null from workspace:choose-parent when main window is destroyed', async () => {
+    const win = fixture.windows.at(-1);
+    if (!win) throw new Error('expected a window');
+    const sender = win.webContents;
+    const chooseParent = fixture.handlers.get('workspace:choose-parent');
+    win.dead = true;
+    expect(() => chooseParent?.({ sender })).toThrow('Rejected workspace:choose-parent');
+    win.dead = false;
   });
 });

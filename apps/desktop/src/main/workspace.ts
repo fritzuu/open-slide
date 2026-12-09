@@ -13,6 +13,7 @@ import {
 import { type RunResult, run, runNodeScript } from './process';
 
 const INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
+const SYNC_SKILLS_TIMEOUT_MS = 60_000;
 const IGNORED_ENTRIES = new Set(['.DS_Store', '.git', 'Thumbs.db']);
 const PROVIDED_DEPENDENCIES = new Set(['@open-slide/core', 'react', 'react-dom']);
 const LOCKFILES: [string, PackageManager][] = [
@@ -134,7 +135,12 @@ export async function syncSkills(
   env: NodeJS.ProcessEnv,
   onChunk: (chunk: string) => void,
 ): Promise<TaskResult> {
-  const { done } = runNodeScript(bundledCore().bin, ['sync:skills'], { cwd: root, env, onChunk });
+  const { done } = runNodeScript(bundledCore().bin, ['sync:skills'], {
+    cwd: root,
+    env,
+    onChunk,
+    timeoutMs: SYNC_SKILLS_TIMEOUT_MS,
+  });
   return taskResult(await done, 'sync:skills');
 }
 

@@ -484,3 +484,89 @@ describe('TabManager tab switcher', () => {
     expect(covered.active()).toBe('first');
   });
 });
+
+describe('TabManager stability', () => {
+  beforeEach(() => {
+    fixture.views = [];
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('exits HTML fullscreen when switching tabs or when the fullscreen tab crashes', async () => {
+    const { manager, open, window } = setup();
+    const setFullScreen = vi.fn();
+    window.setFullScreen = setFullScreen;
+    const first = await open('first');
+    const second = await open('second');
+
+    first.contents.emit('enter-html-full-screen');
+    expect(setFullScreen).toHaveBeenCalledWith(true);
+
+    manager.activate(second.id);
+    expect(setFullScreen).toHaveBeenCalledWith(false);
+
+    second.contents.emit('enter-html-full-screen');
+    setFullScreen.mockClear();
+    second.contents.emit('render-process-gone', {}, { reason: 'crashed' });
+    expect(setFullScreen).toHaveBeenCalledWith(false);
+  });
+
+  it('does not throw on non-server URLs in navigation events or non-server URLs during setBaseUrl', async () => {
+    const { manager, open } = setup();
+    const deck = await open('roadmap');
+
+    expect(() => deck.contents.emit('did-navigate', {}, 'not-a-valid-url')).not.toThrow();
+
+    deck.contents.url = 'about:blank';
+    manager.setBaseUrl('http://localhost:5174');
+    expect(deck.contents.url).toBe('http://localhost:5174/s/roadmap');
+  });
+
+  it('prevents unload reload loops when closing tabs or after allowAllUnloads', async () => {
+    const { manager, open } = setup();
+    const deck = await open('roadmap');
+    let unloadPrevented = false;
+    const origClose = deck.contents.close.bind(deck.contents);
+    deck.contents.close = () => {
+      const event = {
+        preventDefault: () => {
+          unloadPrevented = true;
+        },
+      };
+      deck.contents.emit('will-prevent-unload', event);
+      origClose();
+    };
+
+    expect(await manager.close(deck.id)).toBe(true);
+    expect(unloadPrevented).toBe(true);
+    expect(deck.contents.reloads).toBe(0);
+
+    const other = await open('other');
+    manager.allowAllUnloads();
+    const event = { preventDefault: vi.fn() };
+    other.contents.emit('will-prevent-unload', event);
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+    expect(other.contents.reloads).toBe(0);
+  });
+
+  it('does not adopt an unloaded spare view', async () => {
+    const { manager, open } = setup();
+    await open('first');
+    const origLoadURL = FakeContents.prototype.loadURL;
+    FakeContents.prototype.loadURL = function (url: string) {
+      this.url = url;
+      return Promise.resolve();
+    };
+    try {
+      await vi.advanceTimersByTimeAsync(1000);
+      const spareView = fixture.views.at(-1);
+      expect(spareView?.webContents.url).toContain('__open-slide-spare__');
+      const countBefore = fixture.views.length;
+      manager.openDeck('second');
+      expect(fixture.views.length).toBe(countBefore + 1);
+      expect(spareView?.webContents.sent.some(([ch]) => ch === 'host:navigate')).toBe(false);
+    } finally {
+      FakeContents.prototype.loadURL = origLoadURL;
+    }
+  });
+});

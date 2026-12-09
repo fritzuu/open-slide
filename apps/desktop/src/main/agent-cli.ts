@@ -141,18 +141,40 @@ export function managedCliDirs(): string[] {
   return cliDirs;
 }
 
-const installs = new Map<AgentId, { done: Promise<void>; abort: AbortController }>();
+type ProgressListener = (progress: DownloadProgress) => void;
 
-export function installCli(
-  id: AgentId,
-  onProgress: (progress: DownloadProgress) => void,
-): Promise<void> {
+const installs = new Map<
+  AgentId,
+  {
+    done: Promise<void>;
+    abort: AbortController;
+    listeners: Set<ProgressListener>;
+    lastProgress: DownloadProgress | null;
+  }
+>();
+
+export function installCli(id: AgentId, onProgress: ProgressListener): Promise<void> {
   const running = installs.get(id);
-  if (running) return running.done;
+  if (running) {
+    running.listeners.add(onProgress);
+    if (running.lastProgress) onProgress(running.lastProgress);
+    return running.done;
+  }
   const abort = new AbortController();
-  const done = download(id, abort.signal, onProgress).finally(() => installs.delete(id));
-  installs.set(id, { done, abort });
-  return done;
+  const listeners = new Set<ProgressListener>([onProgress]);
+  const entry = {
+    done: Promise.resolve(),
+    abort,
+    listeners,
+    lastProgress: null as DownloadProgress | null,
+  };
+  const emit = (progress: DownloadProgress) => {
+    entry.lastProgress = progress;
+    for (const listener of entry.listeners) listener(progress);
+  };
+  entry.done = download(id, abort.signal, emit).finally(() => installs.delete(id));
+  installs.set(id, entry);
+  return entry.done;
 }
 
 export function cancelInstall(id: AgentId) {

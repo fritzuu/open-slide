@@ -63,27 +63,35 @@ async function decoded(backdrop: Backdrop | null): Promise<Backdrop | null> {
 
 export function useSettingsSession() {
   const [session, setSession] = useState<Session | null>(null);
+  const seqRef = useRef(0);
   const open = session?.open ?? false;
 
-  useEffect(
-    () =>
-      desktop.settings.onOpen(async (incoming) => {
-        const backdrop = await decoded(incoming);
-        setSession((current) => ({ open: true, backdrop: backdrop ?? current?.backdrop ?? null }));
-      }),
-    [],
-  );
-
-  useEffect(
-    () => desktop.settings.onClose(() => setSession((s) => s && { ...s, open: false })),
-    [],
-  );
+  useEffect(() => {
+    const stopOpen = desktop.settings.onOpen(async (incoming) => {
+      const seq = ++seqRef.current;
+      const backdrop = await decoded(incoming);
+      if (seq !== seqRef.current) return;
+      setSession((current) => ({ open: true, backdrop: backdrop ?? current?.backdrop ?? null }));
+    });
+    const stopClose = desktop.settings.onClose(() => {
+      seqRef.current++;
+      setSession((s) => s && { ...s, open: false });
+    });
+    return () => {
+      seqRef.current++;
+      stopOpen();
+      stopClose();
+    };
+  }, []);
 
   useEffect(() => desktop.settings.setOpen(open), [open]);
 
   return {
     session,
-    close: () => setSession((s) => s && { ...s, open: false }),
+    close: () => {
+      seqRef.current++;
+      setSession((s) => s && { ...s, open: false });
+    },
     // Keeps the backdrop through the exit animation, so the deck never blinks out early.
     finish: () => setSession((s) => (s?.open ? s : null)),
   };
@@ -112,11 +120,19 @@ export function SettingsDialog({
 
   useEffect(() => {
     if (!open) return;
-    const load = () => void desktop.settings.get().then(setPrefs);
+    let active = true;
+    const load = () =>
+      void desktop.settings.get().then((next) => {
+        if (active) setPrefs(next);
+      });
     load();
-    return desktop.window.onFocus((focused) => {
+    const stop = desktop.window.onFocus((focused) => {
       if (focused) load();
     });
+    return () => {
+      active = false;
+      stop();
+    };
   }, [open]);
 
   useEffect(() => {

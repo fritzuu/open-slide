@@ -87,21 +87,33 @@ export class WorkspaceController {
     return this.report(this.openDefault());
   }
 
-  async install(): Promise<TaskResult> {
-    if (!this.current) return { ok: false, error: 'No workspace is open.' };
-    const root = this.current.root;
-    const pm = detectPackageManager(root);
-    this.opts.server.markInstalling();
-    const started = Date.now();
-    const result = await installDependencies(root, pm, await this.opts.env(), (chunk) =>
-      this.opts.log('install', chunk),
-    );
-    track(result.ok ? 'install_completed' : 'install_failed', {
-      package_manager: pm,
-      duration_ms: Date.now() - started,
+  install(): Promise<TaskResult> {
+    return this.transition(async () => {
+      if (this.closing) return { ok: false, error: 'Application is closing.' };
+      if (!this.current) return { ok: false, error: 'No workspace is open.' };
+      const root = this.current.root;
+      const pm = detectPackageManager(root);
+      this.opts.server.markInstalling();
+      const started = Date.now();
+      let result: TaskResult = { ok: false, error: 'Install failed.' };
+      try {
+        result = await installDependencies(root, pm, await this.opts.env(), (chunk) =>
+          this.opts.log('install', chunk),
+        );
+        return result;
+      } catch (err) {
+        result = { ok: false, error: errorMessage(err) };
+        return result;
+      } finally {
+        track(result.ok ? 'install_completed' : 'install_failed', {
+          package_manager: pm,
+          duration_ms: Date.now() - started,
+        });
+        if (!this.closing && this.current?.root === root) {
+          await this.opts.server.start(root).catch(() => {});
+        }
+      }
     });
-    if (!this.closing && this.current?.root === root) await this.opts.server.start(root);
-    return result;
   }
 
   shutdown() {
@@ -169,6 +181,7 @@ export class WorkspaceController {
   }
 
   private async switchTo(root: string, source: OpenSource): Promise<TaskResult> {
+    if (this.closing) return { ok: true };
     const inspection = inspectWorkspace(root);
     if (inspection.kind !== 'project') {
       return { ok: false, error: `${inspection.path} is not an open-slide workspace.` };
@@ -177,9 +190,10 @@ export class WorkspaceController {
       source === 'restored'
         ? settings.trusted(inspection.path)
         : await this.confirmTrust(inspection.path, inspection.name, source);
-    if (!trusted) return { ok: true };
+    if (this.closing || !trusted) return { ok: true };
     const tabs = this.opts.tabs();
     if (tabs && !(await tabs.confirmLeave('switch'))) return { ok: true };
+    if (this.closing) return { ok: true };
     track('workspace_opened', { source });
     this.persistSession();
     this.current = { root: inspection.path, name: inspection.name };
@@ -187,6 +201,7 @@ export class WorkspaceController {
     settings.setOnboarded(true);
     this.opts.tabs()?.reset(settings.session(inspection.path));
     this.opts.onChange();
+    if (this.closing) return { ok: true };
     await Promise.all([
       this.opts.prepare(inspection.path),
       this.opts.server.start(inspection.path),
@@ -196,6 +211,9 @@ export class WorkspaceController {
 
   private async confirmTrust(root: string, name: string, source: OpenSource): Promise<boolean> {
     const window = await this.opts.ensureWindow();
+    if (this.closing || (typeof window.isDestroyed === 'function' && window.isDestroyed())) {
+      return false;
+    }
     if (settings.trusted(root)) return true;
     if (source !== 'created') {
       const { response } = await dialog.showMessageBox(window, {

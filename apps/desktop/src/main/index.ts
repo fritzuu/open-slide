@@ -68,7 +68,7 @@ import { WorkspaceController } from './workspace-controller';
 type IpcEvent = IpcMainEvent | IpcMainInvokeEvent;
 
 const THEMES = new Set(['light', 'dark', 'system']);
-const WORKSPACE_NAME_RE = /^[\p{L}\p{N}._-]+$/u;
+const WORKSPACE_NAME_RE = /^(?!-)[\p{L}\p{N}._-]+$/u;
 const AGENTS_TTL_MS = 5000;
 const WINDOW_SHOW_TIMEOUT_MS = 2000;
 
@@ -154,18 +154,24 @@ function sendLog(task: LogTask, chunk: string) {
 }
 
 function whenShown(win: BrowserWindow): Promise<void> {
-  if (win.isVisible()) return Promise.resolve();
+  if (win.isDestroyed() || win.isVisible()) return Promise.resolve();
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, WINDOW_SHOW_TIMEOUT_MS);
-    win.once('show', () => {
+    const done = () => {
       clearTimeout(timer);
+      if (!win.isDestroyed()) {
+        win.off('show', done);
+        win.off('closed', done);
+      }
       resolve();
-    });
+    };
+    const timer = setTimeout(done, WINDOW_SHOW_TIMEOUT_MS);
+    win.once('show', done);
+    win.once('closed', done);
   });
 }
 
 async function ensureMainWindow(): Promise<BrowserWindow> {
-  if (!window) {
+  if (!window || window.isDestroyed()) {
     const created = createWindow();
     await whenShown(created);
     return created;
@@ -178,24 +184,36 @@ async function ensureMainWindow(): Promise<BrowserWindow> {
 }
 
 function sendWhenLoaded(contents: WebContents, channel: string, payload: unknown) {
-  const send = () => contents.send(channel, payload);
+  if (contents.isDestroyed()) return;
+  const send = () => {
+    if (!contents.isDestroyed()) contents.send(channel, payload);
+  };
   if (contents.isLoading()) contents.once('did-finish-load', send);
   else send();
 }
 
 function sendCommand(command: ShellCommand) {
-  void ensureMainWindow().then(({ webContents }) =>
-    sendWhenLoaded(webContents, 'command', command),
-  );
+  void ensureMainWindow().then((win) => {
+    if (win.isDestroyed() || win.webContents.isDestroyed()) return;
+    sendWhenLoaded(win.webContents, 'command', command);
+  });
 }
 
 let settingsOpen = false;
+let openingSettings = false;
 
 async function openSettings() {
-  const { webContents } = await ensureMainWindow();
-  if (settingsOpen) return;
-  const backdrop = (await tabs?.snapshot()) ?? null;
-  sendWhenLoaded(webContents, 'settings:open', backdrop);
+  if (settingsOpen || openingSettings) return;
+  openingSettings = true;
+  try {
+    const win = await ensureMainWindow();
+    if (settingsOpen || win.isDestroyed() || win.webContents.isDestroyed()) return;
+    const backdrop = (await tabs?.snapshot()) ?? null;
+    if (settingsOpen || win.isDestroyed() || win.webContents.isDestroyed()) return;
+    sendWhenLoaded(win.webContents, 'settings:open', backdrop);
+  } finally {
+    openingSettings = false;
+  }
 }
 
 let serverStartedAt = 0;
@@ -252,6 +270,7 @@ function hideWindowsWhileQuitting() {
 const quitGate = new QuitGate({
   confirm: async () => (await tabs?.confirmLeave('quit')) ?? true,
   cleanup: async () => {
+    tabs?.allowAllUnloads?.();
     hideWindowsWhileQuitting();
     workspaces.persistSession();
     settings.flush();
@@ -320,10 +339,12 @@ function createWindow(): BrowserWindow {
       void manager.confirmLeave('close').then((confirmed) => {
         if (!confirmed || win.isDestroyed()) return;
         closeConfirmed = true;
+        manager.allowAllUnloads?.();
         win.close();
       });
       return;
     }
+    manager.allowAllUnloads?.();
     workspaces.persistSession();
     if (!win.isFullScreen()) settings.setBounds(win.getNormalBounds());
   });
@@ -442,14 +463,16 @@ const logins = new AgentLogins({
   },
 });
 
-function sanitizeSettings(patch: Partial<DesktopSettings>): Partial<DesktopSettings> {
+function sanitizeSettings(patch: unknown): Partial<DesktopSettings> {
+  if (typeof patch !== 'object' || patch === null) return {};
+  const record = patch as Record<string, unknown>;
   const next: Partial<DesktopSettings> = {};
-  if (typeof patch.translucent === 'boolean') next.translucent = patch.translucent;
-  if (typeof patch.telemetry === 'boolean') next.telemetry = patch.telemetry;
+  if (typeof record.translucent === 'boolean') next.translucent = record.translucent;
+  if (typeof record.telemetry === 'boolean') next.telemetry = record.telemetry;
   return next;
 }
 
-function updateSettings(patch: Partial<DesktopSettings>): DesktopSettings {
+function updateSettings(patch: unknown): DesktopSettings {
   const next = sanitizeSettings(patch);
   const previous = settings.get();
   const wasTranslucent = translucent();
@@ -521,7 +544,7 @@ function registerTabIpc() {
 function registerWorkspaceIpc() {
   handle('workspace:choose', () => workspaces.choose());
   handle('workspace:choose-parent', async () => {
-    if (!window) return null;
+    if (!window || window.isDestroyed()) return null;
     const result = await dialog.showOpenDialog(window, {
       title: 'Choose Location',
       buttonLabel: 'Choose',
@@ -540,7 +563,8 @@ function registerWorkspaceIpc() {
   handle('workspace:install', () => workspaces.install());
   listen('workspace:reveal', revealWorkspace);
   listen('workspace:dismiss-error', (id: unknown) => workspaces.dismissError(id));
-  listen('workspace:forget', (root: string) => {
+  listen('workspace:forget', (root: unknown) => {
+    if (typeof root !== 'string' || root === workspaces.current?.root) return;
     if (settings.recent().includes(root)) forgetWorkspace(root);
     broadcast();
   });

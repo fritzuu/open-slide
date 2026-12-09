@@ -166,4 +166,20 @@ describe.skipIf(process.platform === 'win32')('run', () => {
     }).done;
     expect(result.code).toBe(-1);
   });
+
+  it('settles promptly when a terminated process exits cleanly on SIGTERM', async () => {
+    let output = '';
+    const handle = node("console.log('ready'); setInterval(() => {}, 1000)", {
+      killGraceMs: 5000,
+      onChunk: (chunk) => {
+        output += chunk;
+      },
+    });
+    while (!output.includes('ready')) await pause(10);
+
+    const started = Date.now();
+    await handle.terminate();
+
+    expect(Date.now() - started).toBeLessThan(500);
+  });
 });

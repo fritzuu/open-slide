@@ -12,11 +12,26 @@ import {
 } from '../../../../packages/core/src/supervision';
 import type { ServerStatus } from '../shared/types';
 import { errorMessage } from './errors';
+import { isWindows } from './platform';
 import { stripAnsi } from './process';
 import { bundledCore, needsInstall } from './workspace';
 
 const LISTEN_TIMEOUT_MS = 60_000;
+const KILL_SETTLE_MS = 2000;
 const LOG_LIMIT = 200 * 1024;
+
+function signalProcess(child: ChildProcess, signal: NodeJS.Signals) {
+  const pid = child.pid;
+  if (!isWindows && pid !== undefined) {
+    try {
+      process.kill(-pid, signal);
+      return;
+    } catch {}
+  }
+  try {
+    child.kill(signal);
+  } catch {}
+}
 
 type ServerFailure = {
   reason: 'core-missing' | 'timeout' | 'exited';
@@ -124,10 +139,18 @@ export class DevServer extends EventEmitter<ServerEvents> {
     this.root = null;
     this.setStatus({ state: 'idle' });
     if (!child || !exited || child.exitCode !== null || child.signalCode !== null) return;
-    const timer = setTimeout(() => child.kill('SIGKILL'), SHUTDOWN_GRACE_MS);
-    child.kill('SIGTERM');
-    await exited;
-    clearTimeout(timer);
+    let killTimer: NodeJS.Timeout | null = null;
+    let settleTimer: NodeJS.Timeout | null = null;
+    const fallback = new Promise<void>((resolve) => {
+      killTimer = setTimeout(() => {
+        signalProcess(child, 'SIGKILL');
+        settleTimer = setTimeout(resolve, KILL_SETTLE_MS);
+      }, SHUTDOWN_GRACE_MS);
+    });
+    signalProcess(child, 'SIGTERM');
+    await Promise.race([exited, fallback]);
+    if (killTimer) clearTimeout(killTimer);
+    if (settleTimer) clearTimeout(settleTimer);
   }
 
   private append(text: string) {
@@ -170,6 +193,7 @@ export class DevServer extends EventEmitter<ServerEvents> {
     const child = fork(bin, ['dev', '--port', String(this.port), '--no-skills-check'], {
       cwd: root,
       execPath: process.execPath,
+      detached: !isWindows,
       env: {
         ...env,
         ELECTRON_RUN_AS_NODE: '1',
@@ -221,7 +245,7 @@ export class DevServer extends EventEmitter<ServerEvents> {
       if (generation !== this.generation || this.status.state !== 'starting') return;
       timedOut = true;
       this.fail('timeout', 'The workspace took too long to start.');
-      child.kill('SIGKILL');
+      signalProcess(child, 'SIGKILL');
     }, LISTEN_TIMEOUT_MS);
 
     child.on('message', (message) => {
